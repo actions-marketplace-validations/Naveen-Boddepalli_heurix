@@ -6,8 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from typer.testing import CliRunner
-
+from cli_runner import CliRunner
 from heurix.cli import app
 
 runner = CliRunner()
@@ -826,6 +825,8 @@ def test_cli_interactive_ambiguity_and_non_interactive_flags(tmp_path: Path, mon
         (repo_dir / "firebase.json").write_text('{"hosting": {"public": "dist"}}', encoding="utf-8")
         (repo_dir / ".firebaserc").write_text('{"projects": {"default": "ambig-fb"}}', encoding="utf-8")
         (repo_dir / "Dockerfile").write_text("FROM node:20-alpine\nEXPOSE 3000\n", encoding="utf-8")
+        # A [kubernetes] section asks for k8s/ but leaves `[ci] include_k8s` unset, so the prompt still runs.
+        (repo_dir / ".heurix.toml").write_text("[kubernetes]\nport = 3000\n", encoding="utf-8")
 
     # 1a. Interactive prompt hooks resolved via monkeypatch in CliRunner (filtering services, targets, E2E split, and k8s)
     interactive_repo = tmp_path / "interactive_repo"

@@ -75,7 +75,7 @@ All inputs (`path`, `security`, `format`, `output-file`, `fail-on-findings`, `ve
 
 ## Overview
 
-**Heurix** (CLI alias: `hx`) is an offline-capable, pure-logic codebase scanner and infrastructure YAML synthesizer. It inspects `.gitignore`-filtered repository files once via `RepoIndexer` into a strongly-typed Pydantic `ProjectContext` Intermediate Representation (IR), cross-references lockfiles, manifests, Dockerfiles, compose configurations, `.env` templates, and cloud deployment targets, and deterministically synthesizes schema-validated CI/CD workflows, Dependabot maintenance files, and Kubernetes manifests.
+**Heurix** (CLI alias: `hx`) is an offline-capable, pure-logic codebase scanner and infrastructure YAML synthesizer. It inspects `.gitignore`-filtered repository files once via `RepoIndexer` into a strongly-typed `ProjectContext` Intermediate Representation (IR), cross-references lockfiles, manifests, Dockerfiles, compose configurations, `.env` templates, and cloud deployment targets, and deterministically synthesizes schema-validated CI/CD workflows, Dependabot maintenance files, and Kubernetes manifests.
 
 ### Why Pure Logic?
 - **100% Deterministic & Reproducible:** No LLM hallucinations or non-determinism; vetted action pins with least-privilege `permissions: contents: read` and customizable action versions/commit SHAs via `.heurix.toml`.
@@ -254,7 +254,7 @@ Supported `.heurix.toml` sections:
 5. **Environment & Secret Isolation:** Parses `.env.example` / `.env.template` / `.env.sample` / `.env.dist` / `.env.local.example`, separating non-sensitive defaults (`env:` and `k8s/configmap.yaml`) from sensitive keys (`test_secrets` wired to `${{ secrets.KEY }}`, `deployment_secrets` isolated to deploy jobs), and enforcing top-level `permissions: contents: read`.
 6. **Cloud Deployment Target Detection (`CloudDetector`):** Detects **Vercel** (`vercel.json`, `.vercel`, serverless `api/` routes), **Firebase** (`firebase.json`, `.firebaserc` project ID and features) and **Netlify** (`netlify.toml`), wiring required secrets and generating conditional `deploy_vercel` / `deploy_firebase` / `deploy_netlify` jobs (`[ci] include_deploy = false` turns them off).
 7. **Monorepo Topology:** Detects `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, `package.json` `workspaces`, Cargo `[workspace]` and `[tool.uv.workspace]`. A Cargo workspace and a Node workspace of more than 15 packages get one root job (`cargo test --workspace`, `pnpm -r --if-present run test`); smaller Node workspaces get a job per package, leaving out test fixtures and packages with nothing to run.
-8. **Hardened Kubernetes & Kind Manifests (`k8s/`):** Generates production-hardened manifests with pod and container `securityContext` (`runAsNonRoot: true` with the image's UID when its Dockerfile runs as a non-root user, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true` with an `emptyDir` for `/tmp`, `drop: [ALL]` capabilities), skipped when the repository already has its own manifests or builds several images, `k8s/deployment.yaml`, `k8s/service.yaml`, `k8s/ingress.yaml` (`ingressClassName: nginx`), `k8s/configmap.yaml`, `k8s/secret.yaml`, and `k8s/kind-config.yaml`.
+8. **Hardened Kubernetes & Kind Manifests (`k8s/`):** Generates production-hardened manifests with pod and container `securityContext` (`runAsNonRoot: true` with the image's UID when its Dockerfile runs as a non-root user, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true` with an `emptyDir` for `/tmp`, `drop: [ALL]` capabilities), generated when `.heurix.toml` asks for them (a `[kubernetes]` section or `[ci] include_k8s = true`) and skipped when the repository already has its own manifests or builds several images, `k8s/deployment.yaml`, `k8s/service.yaml`, `k8s/ingress.yaml` (`ingressClassName: nginx`), `k8s/configmap.yaml`, `k8s/secret.yaml`, and `k8s/kind-config.yaml`.
 9. **Maintenance & Safety Controls:** Synthesizes `.github/dependabot.yml` covering `github-actions` and every detected ecosystem, with empty directory guards that prevent generating hollow workflows on repos with no code.
 
 ---
@@ -274,9 +274,9 @@ heurix/
 ├── .github/workflows/              # ci.yml, pages.yml, docker-publish.yml, publish-pypi.yml
 ├── src/
 │   └── heurix/
-│       ├── cli.py                  # Typer CLI entrypoint & path-safe file writer
+│       ├── cli.py                  # CLI entrypoint & path-safe file writer
 │       ├── core/
-│       │   ├── context.py          # Pydantic ProjectContext IR & DeploymentTarget models
+│       │   ├── context.py          # ProjectContext IR & DeploymentTarget models
 │       │   ├── indexer.py          # .gitignore-aware repo indexer & language scorer
 │       │   ├── merger.py           # ruamel.yaml recursive AST merge & comment preservation
 │       │   ├── validator.py        # Multi-doc pre-flight JSON schema validator
