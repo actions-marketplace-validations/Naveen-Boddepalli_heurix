@@ -19,6 +19,7 @@ else:
 from heurix.core.context import MonorepoPackage, ProjectContext
 from heurix.core.indexer import RepoIndexer
 from heurix.core.monorepo import VENDORED_DIRS, discover_monorepo_topology
+from heurix.core.node_ci import existing_node_ci
 from heurix.core.policy import (
     _LANG_KEY_ALIASES,
     apply_policy_to_context,
@@ -320,5 +321,6 @@ def analyze_repository(root_dir: str | Path) -> ProjectContext:
     # (e.g. "db") or a canonical name (e.g. "postgres") before duplicates merge.
     reconcile_services(context, indexer)
     detect_fullstack(indexer, context)
+    context.existing_node_ci = existing_node_ci(indexer, context)
 
     return context
