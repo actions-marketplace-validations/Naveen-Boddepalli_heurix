@@ -19,6 +19,7 @@ else:
 from heurix.core.context import LanguageContext, MonorepoPackage, ProjectContext, ServiceRequirement
 from heurix.core.indexer import RepoIndexer
 from heurix.core.monorepo import NON_PACKAGE_DIRS, discover_monorepo_topology
+from heurix.core.versions import satisfies_range
 from heurix.detectors.base import BaseDetector
 
 PYTHON_MOCK_SERVICES = {"fakeredis", "mockredispy", "testing.postgresql", "pgmock", "mongomock"}
@@ -29,6 +30,19 @@ _MOCK_DEP_PATTERN = re.compile(
 )
 _CLASSIFIER_PYTHON_RE = re.compile(r"Programming Language :: Python :: (3\.\d+)")
 _TOX_PY_FACTOR_RE = re.compile(r"^(?:py)?(3)\.?(\d+)$", re.IGNORECASE)
+
+
+# ubuntu-latest is Ubuntu 26.04, and actions/python-versions has nothing older than 3.10 for it.
+_OLDEST_PYTHON = (3, 10)
+_RUNNER_POLICY_RE = re.compile(r"^\s*(?:runner|os|runs[_-]on)\s*=|^\s*\[ci\.runners\]", re.MULTILINE)
+
+
+def _python_usable(version: str, floor: tuple[int, int] | None, requires: object) -> bool:
+    """Whether CI can install `version` (at least `floor`) and `requires-python` allows it."""
+    major, minor = (int(part) for part in version.split(".")[:2])
+    if floor and (major, minor) < floor:
+        return False
+    return not requires or satisfies_range(version, str(requires)) is not False
 
 
 def _extract_pg_credentials(context: ProjectContext, indexer: RepoIndexer | None = None) -> tuple[str, str, str]:
@@ -258,6 +272,12 @@ _EGG_RE = re.compile(r"#egg=([A-Za-z0-9._-]+)")
 # pytest collects these by default; unittest and Django's runner collect `test*.py`.
 _PYTEST_FILE_RE = re.compile(r"^(?:test_.*|.*_test)\.py$")
 _UNITTEST_FILE_RE = re.compile(r"^test.*\.py$")
+# What unittest can collect from a file: TestCase subclasses (often of a project's own base class),
+# `load_tests`, or tests imported from another module. A standalone `test.py` script has none.
+_UNITTEST_CONTENT_RE = re.compile(
+    r"^[ \t]*(?:(?:import|from)\b.*(?:\bunittest\b|\bimport[ \t]*\*)|class[ \t]+\w+[ \t]*\(\s*[^)\s])|\bload_tests\b",
+    re.MULTILINE,
+)
 _PYTEST_COLLECTION_RE = re.compile(r"python_files|--doctest-modules|--doctest-glob")
 
 
@@ -310,6 +330,53 @@ def _requirements_closure(indexer: RepoIndexer, paths: Sequence[str]) -> list[st
     for path in paths:
         visit(path)
     return seen
+
+
+def _ci_extra(extras: dict[str, Any]) -> str | None:
+    """The extra that brings test tools, or None: `scrapy[bpython]` would only add an unrelated package."""
+    for name in _CI_GROUP_NAMES:
+        if name in extras:
+            return name
+    for name, specs in extras.items():
+        if _has_pytest(_installed_names(_string_list(specs), "", {})):
+            return name
+    return "all" if "all" in extras else None
+
+
+def _setup_cfg_package(content: str) -> tuple[str, list[str], dict[str, Any]] | None:
+    """(name, dependencies, extras) of a package that setuptools reads from setup.cfg, or None."""
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str  # type: ignore[assignment, method-assign]
+    try:
+        parser.read_string(content)
+    except configparser.Error:
+        return None
+    name = parser.get("metadata", "name", fallback="").strip()
+    if not name:
+        return None
+
+    def specs(value: str) -> list[str]:
+        lines = [line.strip() for line in value.splitlines()]
+        return [line for line in lines if line and not line.startswith(("#", "file:"))]
+
+    extras = dict(parser.items("options.extras_require")) if parser.has_section("options.extras_require") else {}
+    return (
+        _normalize_name(name),
+        specs(parser.get("options", "install_requires", fallback="")),
+        {extra: specs(value) for extra, value in extras.items()},
+    )
+
+
+def _test_requirements(indexer: RepoIndexer, base_dir: str) -> tuple[str, set[str]] | None:
+    """The requirements file that brings in pytest, test files before dev files, and the names it installs."""
+    for candidate in sorted(_DEV_REQUIREMENTS_FILES, key=lambda name: "test" not in name):
+        names: set[str] = set()
+        for path in _requirements_closure(indexer, [_join(base_dir, candidate)]):
+            specs, _ = _parse_requirements_file(indexer.read_text(path) or "")
+            names |= _installed_names(specs, "", {})
+        if _has_pytest(names):
+            return candidate, names
+    return None
 
 
 def _group_specs(groups: dict[str, Any], name: str, seen: set[str] | None = None) -> list[str]:
@@ -479,10 +546,16 @@ def _python_test_files(indexer: RepoIndexer, base_dir: str, other_packages: Sequ
 
 
 def _unittest_discoverable(indexer: RepoIndexer, base_dir: str, path: str) -> bool:
-    """unittest discovery only descends into packages: every directory below `base_dir` needs `__init__.py`."""
+    """
+    unittest discovery only descends into packages (every directory below `base_dir` needs
+    `__init__.py`), and a run that collects no tests fails since Python 3.12.
+    """
     prefix = "" if base_dir == "." else f"{base_dir}/"
     dirs = path[len(prefix) :].split("/")[:-1]
-    return all(indexer.has_file(f"{prefix}{'/'.join(dirs[: i + 1])}/__init__.py") for i in range(len(dirs)))
+    if not all(indexer.has_file(f"{prefix}{'/'.join(dirs[: i + 1])}/__init__.py") for i in range(len(dirs))):
+        return False
+    text = indexer.read_text(path)
+    return text is None or bool(_UNITTEST_CONTENT_RE.search(text))
 
 
 def _has_root_python(indexer: RepoIndexer, py_sub_dirs: Sequence[str]) -> bool:
@@ -602,7 +675,8 @@ class PythonDetector(BaseDetector):
         ):
             runtime_version = runtime_txt_match.group(1)
             version_source = "runtime.txt"
-        elif pyproject_data:
+        req_python = None
+        if pyproject_data:
             req_python = (
                 pyproject_data.get("project", {}).get("requires-python")
                 if isinstance(pyproject_data.get("project"), dict)
@@ -614,7 +688,7 @@ class PythonDetector(BaseDetector):
                 and isinstance(pyproject_data.get("tool", {}).get("poetry", {}).get("dependencies"), dict)
                 else None
             )
-            if req_python:
+            if req_python and version_source == "default":
                 match = re.search(r"(\d+\.\d+)", str(req_python))
                 if match:
                     runtime_version = match.group(1)
@@ -629,17 +703,37 @@ class PythonDetector(BaseDetector):
         tox_path = _join(base_dir, "tox.ini")
         tox_versions = _extract_tox_versions(indexer.read_text(tox_path) or "") if indexer.has_file(tox_path) else []
 
+        # setup-python can't install these on the default runner; uv downloads its own Python.
+        uses_uv = (
+            indexer.has_file(_join(base_dir, "uv.lock"))
+            or (root_lockfile is not None and root_lockfile[0] == "uv")
+            or "[tool.uv" in pyproject_content
+        )
+        floor = None if uses_uv or _RUNNER_POLICY_RE.search(indexer.read_text(".heurix.toml") or "") else _OLDEST_PYTHON
+        from_classifiers = len(classifier_versions) >= 2
+        declared = classifier_versions if from_classifiers else tox_versions
+        declared_source = "pyproject.toml" if from_classifiers else "tox.ini"
+        usable = [v for v in declared if _python_usable(v, floor, req_python)] if len(declared) >= 2 else declared
+        if usable != declared:
+            dropped = ", ".join(v for v in declared if v not in usable)
+            context.add_explain(
+                f"Leaving out Python {dropped} from {_join(base_dir, declared_source)}: the runner can't install it or "
+                "requires-python excludes it. List versions under [matrix] in .heurix.toml to choose them yourself"
+            )
+            if len(usable) == 1 and version_source == "default":
+                runtime_version, version_source = usable[0], declared_source
+        if version_range and not _python_usable(runtime_version, floor, None):
+            # `requires-python = ">=3.6"`: the oldest version the runner has, if the range allows it.
+            oldest = f"{_OLDEST_PYTHON[0]}.{_OLDEST_PYTHON[1]}"
+            if satisfies_range(oldest, version_range):
+                runtime_version = oldest
+
         matrix_versions: list[str] = []
-        if len(classifier_versions) >= 2:
-            matrix_versions = classifier_versions
+        if len(usable) >= 2:
+            matrix_versions = usable
             if version_source == "default":
                 runtime_version = matrix_versions[-1]
-                version_source = "pyproject.toml"
-        elif len(tox_versions) >= 2:
-            matrix_versions = tox_versions
-            if version_source == "default":
-                runtime_version = matrix_versions[-1]
-                version_source = "tox.ini"
+                version_source = declared_source
 
         scope_label = f" in {base_dir}" if base_dir != "." else ""
         context.add_explain(f"Detected Python {runtime_version}{scope_label} (via {version_source})")
@@ -723,10 +817,17 @@ class PythonDetector(BaseDetector):
             )
         elif indexer.has_file(pyproject_path):
             pip_install = True
-            installable = bool(project_sec) or indexer.has_file(setup_py)
+            # Before `[project]`, setuptools packages kept their metadata in setup.cfg (django/channels).
+            cfg_package = None
+            if not project_sec and not isinstance(tool_sec.get("poetry"), dict):
+                cfg_package = _setup_cfg_package(indexer.read_text(_join(base_dir, "setup.cfg")) or "")
+            installable = bool(project_sec) or indexer.has_file(setup_py) or cfg_package is not None
             extra = None
-            if installable and opt_deps:
-                extra = "dev" if "dev" in opt_deps else "test" if "test" in opt_deps else next(iter(opt_deps))
+            if cfg_package is not None:
+                project_name, project_deps, opt_deps = cfg_package
+                extra = _ci_extra(opt_deps)
+            elif installable and opt_deps:
+                extra = _ci_extra(opt_deps)
             groups = [g for g in _CI_GROUP_NAMES if g in dep_groups]
             if not _has_pytest(_installed_names([s for g in groups for s in _group_specs(dep_groups, g)], "", {})):
                 test_group = _pytest_group(dep_groups, set(groups))
@@ -752,6 +853,16 @@ class PythonDetector(BaseDetector):
             install_cmd = "pip install -e ."
             cache_dependency_path = setup_py
             context.add_explain(f"Detected Package Manager: pip (via {setup_py}, cmd: {install_cmd})")
+
+        # A package's own metadata often leaves out its test tools: Celery keeps them in requirements/test.txt.
+        if pip_install and install_cmd and not requirement_files and not _has_pytest(installed):
+            has_tests = bool(_python_test_files(indexer, base_dir, other_packages))
+            found = _test_requirements(indexer, base_dir) if has_tests else None
+            if found:
+                test_file, names = found
+                install_cmd += f" -r {test_file}"
+                installed |= names
+                context.add_explain(f"Installing the test requirements{scope_label} from {test_file}")
 
         # 3. Framework & Dependency Scanning
         framework: str | None = None

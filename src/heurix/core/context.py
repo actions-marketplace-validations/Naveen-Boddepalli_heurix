@@ -40,6 +40,9 @@ class LanguageContext(Model):
     # Browsers the Playwright tests launch ("chromium", "firefox", "webkit", "chrome", "msedge", ...);
     # empty when unknown, which installs every default browser.
     playwright_browsers: list[str] = Field(default_factory=list)
+    # Browsers the unit tests launch through Vitest's browser mode; None when they launch none, and
+    # empty when they do but nothing names a browser.
+    unit_test_browsers: list[str] | None = None
     working_dir: str = "."
     framework: str | None = None
     confidence: float = 1.0
@@ -47,6 +50,8 @@ class LanguageContext(Model):
     cache_dependency_path: str | None = None
     # package.json declaring an exact `packageManager` (e.g. "pnpm@9.12.0"), if any
     package_manager_spec_file: str | None = None
+    # `packageManager` pins Yarn 2+, which the runner's Yarn 1 refuses to stand in for
+    needs_corepack: bool = False
     is_workspace_root: bool | None = None
     # Runtimes the package's scripts call that its package manager doesn't set up, as runtime ->
     # version file ("" for none): Hono's bun adapter runs `bun test` from a pnpm workspace.
@@ -92,9 +97,11 @@ class MonorepoPackage(Model):
     e2e_test_runner: str | None = None
     e2e_cmd: str | None = None
     playwright_browsers: list[str] = Field(default_factory=list)
+    unit_test_browsers: list[str] | None = None  # see LanguageContext
     framework: str | None = None
     cache_dependency_path: str | None = None
     package_manager_spec_file: str | None = None
+    needs_corepack: bool = False
     matrix_versions: list[str] = Field(default_factory=list)
     extra_runtimes: dict[str, str] = Field(default_factory=dict)  # see LanguageContext
     # Builds the workspace packages this one imports (`pnpm --filter "pkg^..." run build`), whose

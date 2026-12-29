@@ -119,7 +119,7 @@ pip install heurix
 pipx install heurix
 ```
 
-Prompts use plain line input by default. For arrow-key menus, install the optional extra: `pipx install "heurix[interactive]"`.
+The default install uses plain text and line-based prompts. For styled tables, colorized diffs and progress indicators, use `pipx install "heurix[rich]"`. For styled output and arrow-key menus, use `pipx install "heurix[interactive]"`.
 
 ### 2. Standalone One-Line Installer
 ```bash
@@ -176,7 +176,7 @@ hx generate
 # Preview synthesized files without modifying disk (Dry Run)
 hx generate --dry-run
 
-# Show colorized terminal diff of proposed changes
+# Show a terminal diff of proposed changes
 hx generate --diff
 
 # Non-interactive mode (auto-apply changes without prompts)
@@ -189,7 +189,7 @@ hx generate --no-k8s
 hx generate --path /path/to/project
 ```
 
-When an existing file would change in interactive mode, Heurix lets you choose between applying the AST smart merge, previewing the colorized diff (and re-prompting), creating a `.bak` backup before overwriting, or skipping the file.
+When an existing file would change in interactive mode, Heurix lets you choose between applying the AST smart merge, previewing the diff (and re-prompting), creating a `.bak` backup before overwriting, or skipping the file.
 
 ### 2. `hx diff`
 Compare existing repository configs against synthesized & smart-merged outputs without writing changes:
@@ -302,8 +302,8 @@ heurix/
 │       │   ├── maintenance.py
 │       │   └── kubernetes.py
 │       └── ui/
-│           ├── console.py          # Rich explain-tree and summary tables
-│           ├── differ.py           # Colorized terminal diff viewer
+│           ├── console.py          # Explain-tree and summary tables
+│           ├── differ.py           # Terminal diff viewer
 │           ├── prompts.py          # Interactive conflict resolution prompts
 │           └── report.py           # hx check --format json / sarif report renderers
 └── tests/                          # pytest suite (coverage gated in CI)

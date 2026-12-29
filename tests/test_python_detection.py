@@ -512,6 +512,98 @@ def test_setup_py_project_is_installed(tmp_path: Path):
     assert py.cache_dependency_path == "setup.py"
 
 
+SETUP_PY = {"setup.py": "from setuptools import setup\nsetup()\n", "tests/test_a.py": TEST_FILE}
+
+
+def test_requirements_file_with_pytest_is_installed_for_a_package(tmp_path: Path):
+    # celery/celery: setup.py, with the test tools and optional backends in requirements/*.txt.
+    files = {
+        "requirements/dev.txt": "pytest\nsphinx\n",
+        "requirements/test.txt": "-r base.txt\nfreezegun\n-r extras/mongodb.txt\n",
+        "requirements/base.txt": "pytest==9.1.1\nruff\n",
+        "requirements/extras/mongodb.txt": "pymongo\n",
+    }
+    root = _write(tmp_path, {**SETUP_PY, **files})
+    py = _py(root)
+    assert py.install_cmd == "pip install -e . -r requirements/test.txt"
+    assert py.lint_cmd == "ruff check ."
+    # Optional backends in a test file don't start databases in CI.
+    assert analyze_repository(root).services == []
+
+
+SETUP_CFG = """[metadata]
+name = channels
+
+[options]
+install_requires =
+    Django>=5.2
+
+[options.extras_require]
+daphne =
+    daphne>=4
+tests =
+    pytest
+    # comment
+    ruff
+"""
+BUILD_ONLY = '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n'
+
+
+def test_setup_cfg_package_is_installed_with_its_test_extra(tmp_path: Path):
+    # django/channels: pyproject.toml only names the build backend; setup.cfg describes the package.
+    files = {"pyproject.toml": BUILD_ONLY, "setup.cfg": SETUP_CFG, "tests/test_a.py": TEST_FILE}
+    py = _py(_write(tmp_path, files))
+    assert py.install_cmd == "pip install -e '.[tests]'"
+    assert py.lint_cmd == "ruff check ."
+
+
+@pytest.mark.parametrize("setup_cfg", ["[flake8]\nmax-line-length = 100\n", "not an ini file"])
+def test_setup_cfg_without_a_package_is_not_installed(tmp_path: Path, setup_cfg: str):
+    files = {"pyproject.toml": BUILD_ONLY, "setup.cfg": setup_cfg, "tests/test_a.py": TEST_FILE}
+    assert _py(_write(tmp_path, files)).install_cmd == "python -m pip install --upgrade pip pytest"
+
+
+def test_setup_cfg_without_a_test_extra_installs_the_package_and_pytest(tmp_path: Path):
+    setup_cfg = SETUP_CFG.split("tests =")[0]
+    files = {"pyproject.toml": BUILD_ONLY, "setup.cfg": setup_cfg, "tests/test_a.py": TEST_FILE}
+    assert _py(_write(tmp_path, files)).install_cmd == "pip install -e . pytest"
+
+
+@pytest.mark.parametrize(
+    ("extras", "install"),
+    [
+        ('bpython = ["bpython"]\ns3 = ["boto3"]', "pip install -e . pytest"),
+        ('docs = ["sphinx"]\ntests = ["pytest"]', "pip install -e '.[tests]'"),
+        ('docs = ["sphinx"]\nqa = ["pytest>=8"]', "pip install -e '.[qa]'"),
+        ('s3 = ["boto3"]\nall = ["boto3"]', "pip install -e '.[all]' pytest"),
+        ('test = ["pytest"]\ndev = ["ruff", "pytest"]', "pip install -e '.[dev]'"),
+    ],
+)
+def test_only_an_extra_for_testing_is_installed(tmp_path: Path, extras: str, install: str):
+    # scrapy/scrapy: the first extra is bpython, an interactive shell.
+    pyproject = f'[project]\nname = "a"\nversion = "1"\n[project.optional-dependencies]\n{extras}\n'
+    assert _py(_write(tmp_path, {"pyproject.toml": pyproject, "tests/test_a.py": TEST_FILE})).install_cmd == install
+
+
+def test_requirements_file_without_pytest_is_not_guessed_at(tmp_path: Path):
+    py = _py(_write(tmp_path, {**SETUP_PY, "requirements-dev.txt": "sphinx\n"}))
+    assert py.install_cmd == "pip install -e . pytest"
+
+
+def test_pyproject_with_its_own_pytest_ignores_requirements_files(tmp_path: Path):
+    pyproject = '[project]\nname = "a"\nversion = "1"\n[project.optional-dependencies]\ntest = ["pytest"]\n'
+    files = {"pyproject.toml": pyproject, "tests/test_a.py": TEST_FILE, "requirements-test.txt": "pytest\n"}
+    assert _py(_write(tmp_path, files)).install_cmd == "pip install -e '.[test]'"
+
+
+def test_new_test_requirements_are_not_drift_in_an_existing_workflow(tmp_path: Path):
+    root = _write(tmp_path, SETUP_PY)
+    CliRunner().invoke(app, ["generate", "--path", str(root), "--yes"])
+    _write(root, {"requirements/test.txt": "pytest\n"})
+    result = CliRunner().invoke(app, ["check", "--path", str(root)])
+    assert result.exit_code == 0, result.output
+
+
 # --- Upgrading a workflow an earlier Heurix generated -------------------------------------------
 
 OLD_PY_WORKFLOW = """name: CI

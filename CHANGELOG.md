@@ -2,13 +2,40 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
-## Unreleased
+## 1.1.0 — 2026-12-29
+
+### Upgrading from 1.0.0
+
+New installs print plain text. To keep styled output, install `heurix[rich]`. Upgrading an existing environment in place usually keeps styling, because pip leaves Rich installed. Commands, flags, exit codes and JSON fields keep their meanings.
+
+Several detection fixes change which jobs a new workflow gets. Run `hx generate --dry-run --diff` to review the effect on an existing repository.
+
+### Changed
+
+- The default Python installation is now about 2 MB, down from about 8 MB. It uses plain terminal output without Rich, Pygments or Markdown rendering dependencies. Install `heurix[rich]` for styled output or `heurix[interactive]` for styling and arrow-key menus.
 
 ### Fixed
 
+- `hx generate` no longer deletes or rewrites a hand-written job because a step has a name like `Run tests (excluding WPT)` or `Build (release)`. Only the exact step names Heurix writes mark a job as its own.
+- Projects in sample folders such as `testdata/` and `_examples/` no longer get their own CI jobs.
+- Go files outside a module, such as syntax samples in `tests/`, no longer produce a Go job that fails without a `go.mod`. Heurix warns when it skips real source files.
+- `hx check` and `hx generate` no longer report actions in a subfolder, such as `github/codeql-action/init`, as missing from `actions.lock`. The lockfile lists them by repository.
+- Projects that pin Yarn 2 or later in `packageManager` now get a `corepack enable` step. Without it the runner's Yarn 1 refused to run and every job failed.
+- Projects that use the `playwright` package only as a library, such as for Vitest's browser mode, no longer get an E2E job that finds no tests. When Vitest's browser mode is on, the test job installs the browsers it launches.
+- C files beside Go files no longer add a C++ job to Go projects that have a Makefile.
+- Python packages that keep pytest and other test tools in a requirements file, such as `requirements/test.txt`, now install that file in CI.
+- Python packages described in `setup.cfg`, with a `pyproject.toml` that only names the build backend, are now installed in CI along with their test extra.
+- Placeholder `test` scripts that only print a message and exit with an error, as in some starter templates, are no longer run in CI.
+- Standalone scripts named like `test.py` no longer get a Python job that runs `unittest` and finds no tests.
+- Compose services that share a port, such as plain and TLS versions of one server, no longer produce a job that can't start. Heurix runs the first and warns about the other.
+- `hx check` no longer reports missing Node setup for a folder that also holds Rust or other code, when a workspace-wide job already covers its Node package.
+- Python jobs no longer ask for versions that `ubuntu-latest` (now Ubuntu 26.04) can't install (3.9 and older) or that `requires-python` rules out. uv projects, custom runners and versions set in `.heurix.toml` keep them.
+- Python jobs install an extra only when it is named for development or testing, contains pytest, or is `all`. Before, a project such as Scrapy got its first extra, an unrelated interactive shell.
+- Folders that can't build on their own no longer get CI jobs: CMake files that another build includes, a `vcpkg.json` without a `CMakeLists.txt`, and a `package.json` that only sets the module type. A Makefile around a Python C extension no longer adds a C++ job.
+- `hx` no longer crashes when its output uses a non-UTF-8 encoding, such as redirected output on Windows. Unsupported symbols print as `?`, and `hx scan` escapes them so its JSON keeps every name.
 - Workflow and job defaults such as `shell: bash` no longer cause duplicate CI or false drift reports for standalone Node tests.
 - `hx check` now reports drift when generated CI sets up Node but omits or disables the standalone `node --test` step.
-- Heurix detects standalone JavaScript suites that import `node:test` without a `package.json`. It runs `node --test` without installing or caching dependencies and preserves existing workflows that already cover the suite on pushes and pull requests (#79).
+- Heurix detects standalone JavaScript suites that import `node:test` without a `package.json`. It runs `node --test` without installing or caching dependencies, ignores hidden files and folders as Node does, and preserves existing workflows that already cover the suite on pushes and pull requests (#79).
 
 ## 1.0.0 — 2026-12-19
 

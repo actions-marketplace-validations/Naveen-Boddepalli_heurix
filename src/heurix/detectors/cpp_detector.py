@@ -4,6 +4,7 @@ C / C++ Ecosystem Detector.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Sequence
 
@@ -12,6 +13,7 @@ from heurix.core.indexer import RepoIndexer
 from heurix.core.monorepo import NON_PACKAGE_DIRS, discover_monorepo_topology
 from heurix.detectors.base import BaseDetector
 
+_PYTHON_EXTENSION_RE = re.compile(r"\bext_modules\b|\bExtension\s*\(")
 _STRICT_ROOT_INDICATORS = ("CMakeLists.txt", "conanfile.txt", "conanfile.py", "vcpkg.json")
 _CPP_SOURCE_PATTERNS = ("*.cpp", "*.cc", "*.cxx", "*.hpp", "*.hxx", "*.c", "*.h")
 
@@ -21,15 +23,16 @@ def _join(base_dir: str, fname: str) -> str:
 
 
 def _has_root_sources(indexer: RepoIndexer, cpp_sub_dirs: Sequence[str]) -> bool:
-    if not cpp_sub_dirs:
-        return any(bool(indexer.find_files(pat)) for pat in _CPP_SOURCE_PATTERNS)
-
+    # C files beside Go files are cgo helpers, which `go build` compiles.
+    go_dirs = {posixpath.dirname(path) for path in indexer.find_files("*.go")}
     for pat in _CPP_SOURCE_PATTERNS:
         for src_file in indexer.find_files(pat):
+            if posixpath.dirname(src_file) in go_dirs:
+                continue
             if any(src_file == d or src_file.startswith(f"{d}/") for d in cpp_sub_dirs):
                 continue
             top = src_file.split("/", 1)[0].lower() if "/" in src_file else ""
-            if top and top in NON_PACKAGE_DIRS:
+            if cpp_sub_dirs and top and top in NON_PACKAGE_DIRS:
                 continue
             return True
     return False
@@ -43,6 +46,10 @@ def _has_root_cpp(indexer: RepoIndexer, cpp_sub_dirs: Sequence[str]) -> bool:
     """
     if any(indexer.has_file(f) for f in _STRICT_ROOT_INDICATORS):
         return True
+    if _PYTHON_EXTENSION_RE.search(indexer.read_text("setup.py") or ""):
+        # The C code is a Python extension that `pip install` builds, and the Makefile holds
+        # shortcuts (python-pillow/Pillow's `make test` runs pytest).
+        return False
     return indexer.has_file("Makefile") and _has_root_sources(indexer, cpp_sub_dirs)
 
 

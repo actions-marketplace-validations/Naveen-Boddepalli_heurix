@@ -238,6 +238,18 @@ def _package_manager_spec_file(
     return None
 
 
+def _pins_modern_yarn(indexer: RepoIndexer, spec_file: str | None) -> bool:
+    """True when `packageManager` in `spec_file` names Yarn 2 or later."""
+    if spec_file is None:
+        return False
+    try:
+        spec = json.loads(indexer.read_text(spec_file) or "{}").get("packageManager")
+    except (ValueError, AttributeError):
+        return False
+    match = re.match(r"yarn@(\d+)", spec.strip()) if isinstance(spec, str) else None
+    return bool(match and int(match.group(1)) >= 2)
+
+
 def _detect_node_lockfile(indexer: RepoIndexer, base_dir: str) -> tuple[str, str, str] | None:
     """Detect package manager, install command, and lockfile path inside `base_dir`."""
     pnpm_lock = _join(base_dir, "pnpm-lock.yaml")
@@ -332,6 +344,8 @@ def _script_runtimes(
     return found
 
 
+# `npm init` and starter templates ship a test script that prints a message and fails.
+_PLACEHOLDER_TEST_RE = re.compile(r"""(?:echo\s+(?:"[^"]*"|'[^']*'|[^&;|"']*)\s*(?:&&|;)\s*)?exit\s+[1-9]\d*""")
 # package.json scripts that run the E2E suite, most specific first.
 _E2E_SCRIPT_KEYS = {
     "playwright": ("test:e2e", "e2e", "test:playwright", "playwright"),
@@ -352,11 +366,16 @@ def _detect_node_e2e_runner(
     has_playwright_cfg = any(
         indexer.has_file(_join(base_dir, f"playwright.config.{ext}")) for ext in ("ts", "js", "mts", "mjs")
     )
+    # The `playwright` package is only the browser library: Vitest's browser mode uses it too, and
+    # `playwright test` finds nothing there. It counts when the project has an E2E script to run.
+    has_e2e_script = any(
+        isinstance(scripts.get(key), str) and scripts[key].strip() for key in _E2E_SCRIPT_KEYS["playwright"]
+    )
     has_playwright = (
         "@playwright/test" in deps
-        or "playwright" in deps
         or has_playwright_cfg
-        or any("playwright" in val for val in script_values)
+        or any(re.search(r"\bplaywright\s+test\b", val) for val in script_values)
+        or (has_e2e_script and ("playwright" in deps or any("playwright" in val for val in script_values)))
     )
 
     has_cypress_cfg = indexer.has_file(_join(base_dir, "cypress.json")) or any(
@@ -495,6 +514,46 @@ def _detect_playwright_browsers(
     return [b for b in _PW_BROWSER_ORDER if b in browsers]
 
 
+_VITEST_BROWSER_BLOCK_RE = re.compile(r"\bbrowser\s*:\s*\{")
+_VITEST_BROWSER_NAME_RE = re.compile(r"\b(?:browser|name)\s*:\s*['\"`](chromium|firefox|webkit)['\"`]")
+_VITEST_BROWSER_FLAG_RE = re.compile(r"--browser(?:\.enabled)?(?=[\s=]|$)(?!=false\b)(?:=(chromium|firefox|webkit)\b)?")
+
+
+def _braced_block(text: str, start: int) -> str:
+    """The `{...}` block that opens at `start`, or the rest of the text when it never closes."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return text[start:]
+
+
+def _detect_vitest_browsers(indexer: RepoIndexer, base_dir: str, test_script: str) -> list[str] | None:
+    """
+    Browsers that Vitest's browser mode launches through Playwright, read from the Vitest config
+    and the test script. None when the tests launch none; empty when nothing names a browser.
+    """
+    flag = _VITEST_BROWSER_FLAG_RE.search(test_script)
+    browsers = {flag[1]} if flag and flag[1] else set()
+    uses_playwright = bool(flag) and "playwright" in test_script
+    for stem in ("vitest.config", "vite.config", "vitest.workspace"):
+        for ext in ("ts", "js", "mts", "mjs", "cts", "cjs"):
+            path = _join(base_dir, f"{stem}.{ext}")
+            if not indexer.has_file(path):
+                continue
+            text = _strip_js_comments(indexer.read_text(path) or "")
+            for match in _VITEST_BROWSER_BLOCK_RE.finditer(text):
+                block = _braced_block(text, match.end() - 1)
+                if "playwright" in block and (flag or re.search(r"\benabled\s*:\s*true\b", block)):
+                    uses_playwright = True
+                    browsers.update(_VITEST_BROWSER_NAME_RE.findall(block))
+    return [b for b in _PW_BROWSER_ORDER if b in browsers] if uses_playwright else None
+
+
 # Match module loads before skipping other string literals (including quoted code examples).
 _NODE_TEST_IMPORT = re.compile(
     r"""
@@ -522,6 +581,9 @@ def _standalone_node_test(indexer: RepoIndexer) -> str | None:
             continue
         parts = path.split("/")
         if "node_modules" in parts or "fixtures" in parts or "__fixtures__" in parts:
+            continue
+        # node --test skips dotfiles and hidden folders such as .github/scripts.
+        if any(part.startswith(".") for part in parts):
             continue
         stem = parts[-1].rsplit(".", 1)[0]
         if "test" not in parts[:-1] and not re.fullmatch(r"test|test-.+|.+[._-]test", stem):
@@ -668,6 +730,8 @@ class NodeDetector(BaseDetector):
                 f"Detected pinned packageManager{scope_label}: {package_manager} (via {package_manager_spec_file})"
             )
 
+        needs_corepack = package_manager == "yarn" and _pins_modern_yarn(indexer, package_manager_spec_file)
+
         # 4. Scripts: test, build, lint
         raw_scripts = pkg_data.get("scripts", {})
         scripts = raw_scripts if isinstance(raw_scripts, dict) else {}
@@ -675,7 +739,11 @@ class NodeDetector(BaseDetector):
         test_cmd: str | None = None
         if "test" in scripts and isinstance(scripts["test"], str):
             test_val = scripts["test"]
-            if "no test specified" not in test_val.lower():
+            if _PLACEHOLDER_TEST_RE.fullmatch(test_val.strip()):
+                context.add_explain(
+                    f"Skipping the test script{scope_label}: '{test_val}' always fails (via {pkg_json_path})"
+                )
+            elif "no test specified" not in test_val.lower():
                 # `bun test` is Bun's own test runner, not the package.json script.
                 test_cmd = "bun run test" if package_manager == "bun" else f"{package_manager} test"
                 context.add_explain(f"Detected Test Script{scope_label}: '{test_val}' (via {pkg_json_path})")
@@ -812,6 +880,16 @@ class NodeDetector(BaseDetector):
         playwright_browsers = (
             _detect_playwright_browsers(indexer, base_dir, scripts, e2e_cmd) if e2e_test_runner == "playwright" else []
         )
+        unit_test_browsers = (
+            _detect_vitest_browsers(indexer, base_dir, test_script if isinstance(test_script, str) else "")
+            if test_cmd and unit_test_runner == "vitest"
+            else None
+        )
+        if unit_test_browsers is not None:
+            context.add_explain(
+                f"Vitest's browser mode{scope_label} launches Playwright browsers: the test job installs "
+                f"{', '.join(unit_test_browsers) or 'them'}"
+            )
         run_scripts = [
             scripts[kind]
             for kind, cmd in (("test", test_cmd), ("build", build_cmd), ("lint", lint_cmd))
@@ -838,12 +916,14 @@ class NodeDetector(BaseDetector):
             e2e_test_runner=e2e_test_runner,
             e2e_cmd=e2e_cmd,
             playwright_browsers=playwright_browsers,
+            unit_test_browsers=unit_test_browsers,
             working_dir=base_dir,
             framework=framework,
             confidence=0.95,
             matrix_versions=list(matrix_versions),
             cache_dependency_path=cache_dependency_path,
             package_manager_spec_file=package_manager_spec_file,
+            needs_corepack=needs_corepack,
             is_workspace_root=is_workspace_root,
             extra_runtimes=extra_runtimes,
         )
@@ -870,9 +950,11 @@ class NodeDetector(BaseDetector):
                     e2e_test_runner=e2e_test_runner,
                     e2e_cmd=e2e_cmd,
                     playwright_browsers=playwright_browsers,
+                    unit_test_browsers=unit_test_browsers,
                     framework=framework,
                     cache_dependency_path=cache_dependency_path,
                     package_manager_spec_file=package_manager_spec_file,
+                    needs_corepack=needs_corepack,
                     matrix_versions=list(matrix_versions),
                     extra_runtimes=dict(extra_runtimes),
                 )

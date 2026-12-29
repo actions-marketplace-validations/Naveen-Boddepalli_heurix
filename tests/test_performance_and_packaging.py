@@ -200,7 +200,7 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
     pyproject_data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = pyproject_data["project"]
     assert project["name"] == "heurix"
-    assert project["version"] == "1.0.0"
+    assert project["version"] == "1.1.0"
     assert project["requires-python"] == ">=3.10"
     assert project["scripts"] == {"hx": "heurix.cli:app", "heurix": "heurix.cli:app"}
     assert "jinja2>=3.1.6" in project["dependencies"]
@@ -258,12 +258,21 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
         assert f"Version: {project['version']}" in metadata_text
         assert "Requires-Python: >=3.10" in metadata_text
         assert "Requires-Dist: jinja2>=3.1.6" in metadata_text
-        assert "Requires-Dist: rich>=13.0.0" in metadata_text
+        assert "rich>=13.0.0" in project["optional-dependencies"]["rich"]
         # Heavy dependencies Heurix dropped must not come back as requirements.
         required = [
             line for line in metadata_text.splitlines() if line.startswith("Requires-Dist:") and "extra ==" not in line
         ]
-        for dropped in ("typer", "pydantic", "jsonschema", "questionary"):
+        for dropped in (
+            "typer",
+            "pydantic",
+            "jsonschema",
+            "questionary",
+            "rich",
+            "pygments",
+            "markdown-it-py",
+            "mdurl",
+        ):
             assert not any(dropped in line for line in required), f"{dropped} is a runtime dependency again"
 
         entry_points_names = [n for n in names if n.endswith(".dist-info/entry_points.txt")]

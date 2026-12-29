@@ -4,12 +4,10 @@ Heurix CLI (hx): Deterministic Codebase Scanner & YAML Synthesizer.
 
 from __future__ import annotations
 
+import json
 import shutil
+import sys
 from pathlib import Path
-
-from rich.console import Console
-from rich.markup import escape
-from rich.panel import Panel
 
 from heurix import __version__
 from heurix.core.context import ProjectContext
@@ -43,6 +41,7 @@ from heurix.ui.prompts import (
     resolve_context_ambiguities,
 )
 from heurix.ui.report import REPORT_FORMATS, render_json, render_markdown, render_sarif
+from heurix.ui.terminal import Console, Panel, escape
 
 console = Console()
 # Diagnostics go here when stdout carries a machine-readable report.
@@ -716,7 +715,14 @@ def scan(
     """
     repo_path = _resolve_repo_dir_or_exit(path)
     context = analyze_repository(repo_path)
-    console.print_json(context.model_dump_json(indent=2))
+    report = context.model_dump_json(indent=2)
+    try:
+        report.encode(sys.stdout.encoding or "utf-8")
+    except UnicodeEncodeError:
+        # Escape instead of replacing, so names survive in the JSON.
+        print(json.dumps(json.loads(report), indent=2))
+    else:
+        console.print_json(report)
 
 
 @app.command(

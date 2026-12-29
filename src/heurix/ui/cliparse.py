@@ -10,20 +10,16 @@ with ``-``, parse errors before ``--help``, and exit code 2 for usage errors.
 
 from __future__ import annotations
 
+import codecs
 import difflib
 import inspect
+import io
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from rich import box
-from rich.console import Console, Group
-from rich.markup import escape
-from rich.padding import Padding
-from rich.panel import Panel
-from rich.table import Table
-from rich.text import Text
+from heurix.ui.terminal import Console, Group, Padding, Panel, Table, Text, box, escape
 
 USAGE_ERROR = 2
 
@@ -68,6 +64,16 @@ class UsageError(Exception):
         self.message = message
         self.command = command
         self.show_usage = show_usage
+
+
+def _replace_unencodable_output() -> None:
+    """Print ``?`` for symbols a non-UTF-8 stdout cannot represent (redirected output on Windows) instead of crashing."""
+    stream = sys.stdout
+    if not isinstance(stream, io.TextIOWrapper) or codecs.lookup(stream.encoding).name == "utf-8":
+        return
+    # Any other handler was chosen by the user through PYTHONIOENCODING.
+    if stream.errors in ("strict", "surrogateescape"):
+        stream.reconfigure(errors="replace")
 
 
 class CommandLine:
@@ -225,6 +231,7 @@ class CommandLine:
 
     def __call__(self, argv: Sequence[str] | None = None) -> None:
         args = sys.argv[1:] if argv is None else list(argv)
+        _replace_unencodable_output()
         try:
             name, params = self.parse(args)
             if name is None:

@@ -18,6 +18,8 @@ from ruamel.yaml.error import CommentMark
 from ruamel.yaml.scalarstring import FoldedScalarString, LiteralScalarString
 from ruamel.yaml.tokens import CommentToken
 
+from heurix.core.lockfile import locked_action_name
+
 IDENTIFIER_KEYS = ("name", "package-ecosystem", "containerPort", "port", "id")
 PROBE_HANDLER_KEYS = frozenset({"httpGet", "tcpSocket", "exec", "grpc"})
 PRESERVE_MARKERS = ("@heurix:preserve", "@autoyaml:preserve")
@@ -241,8 +243,11 @@ def _strip_parked_comments(node: Any, max_col: int) -> None:
 
 
 # Step names that say what a generated job runs: `Run tests (python)`, `Run E2E tests (playwright)`,
-# `Lint code (python)`, `Build (rust)`.
-_GENERATED_TEST_STEP_RE = re.compile(r"^(?:run (?:e2e )?tests|lint code|build) \(.+\)$")
+# `Lint code (python)`, `Build (rust)`. Only the languages and runners Heurix detects count, so a
+# hand-written `Run tests (excluding WPT)` or `Build (release)` doesn't make a job Heurix's.
+_GENERATED_TEST_STEP_RE = re.compile(
+    r"^(?:(?:run tests|lint code|build) \((?:python|node|go|rust|cpp)\)|run e2e tests \((?:playwright|cypress)\))$"
+)
 # Runtime set up by a generated job that only installs dependencies (a package with no tests or linter).
 _SETUP_ACTION_LANGUAGES = {
     "actions/setup-python": "python",
@@ -1328,11 +1333,14 @@ class SmartMerger:
                 continue
             for step in steps:
                 action = _normalize_step_uses(step)
-                if action is None or action in self.policy_pinned_actions or action not in locked:
+                if action is None or action in self.policy_pinned_actions:
+                    continue
+                locked_ref = locked.get(locked_action_name(action))
+                if locked_ref is None:
                     continue
                 current = str(step["uses"]).split("@", 1)
                 if len(current) == 2 and not _SHA40_REF_RE.match(current[1].strip()):
-                    step["uses"] = f"{current[0].strip()}@{locked[action]}"
+                    step["uses"] = f"{current[0].strip()}@{locked_ref}"
 
     @staticmethod
     def _insert_near(

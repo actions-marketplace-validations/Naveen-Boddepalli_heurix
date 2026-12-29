@@ -92,7 +92,9 @@ class _BuildUnit:
     e2e_test_runner: str | None = None
     e2e_cmd: str | None = None
     package_manager_spec_file: str | None = None
+    needs_corepack: bool = False
     playwright_browsers: tuple[str, ...] = ()
+    unit_test_browsers: tuple[str, ...] | None = None  # see LanguageContext
     # Directory holding this crate's target/ (repo root for Cargo workspace members)
     cargo_target_root: str | None = None
     # See MonorepoPackage.deps_build_cmd; runs from the repository root.
@@ -187,7 +189,9 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 e2e_test_runner=pkg.e2e_test_runner,
                 e2e_cmd=pkg.e2e_cmd,
                 playwright_browsers=tuple(pkg.playwright_browsers),
+                unit_test_browsers=None if pkg.unit_test_browsers is None else tuple(pkg.unit_test_browsers),
                 package_manager_spec_file=pkg.package_manager_spec_file,
+                needs_corepack=pkg.needs_corepack,
                 deps_build_cmd=pkg.deps_build_cmd,
                 extra_runtimes=tuple(pkg.extra_runtimes.items()),
             )
@@ -229,7 +233,9 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 e2e_test_runner=lang.e2e_test_runner,
                 e2e_cmd=lang.e2e_cmd,
                 playwright_browsers=tuple(lang.playwright_browsers),
+                unit_test_browsers=None if lang.unit_test_browsers is None else tuple(lang.unit_test_browsers),
                 package_manager_spec_file=lang.package_manager_spec_file,
+                needs_corepack=lang.needs_corepack,
                 extra_runtimes=tuple(lang.extra_runtimes.items()),
             )
         )
@@ -519,8 +525,8 @@ def _build_step_env(
     return step_env
 
 
-def _playwright_install_cmd(unit: _BuildUnit) -> str:
-    """Ecosystem-appropriate Playwright install command, limited to the browsers the tests launch."""
+def _playwright_install_cmd(unit: _BuildUnit, browsers: Sequence[str]) -> str:
+    """Ecosystem-appropriate Playwright install command, limited to `browsers` (all defaults when empty)."""
     if unit.language == "python":
         if unit.package_manager == "uv":
             base = "uv run playwright install --with-deps"
@@ -538,7 +544,7 @@ def _playwright_install_cmd(unit: _BuildUnit) -> str:
         base = "bunx playwright install --with-deps"
     else:
         base = "npx playwright install --with-deps"
-    return " ".join((base, *unit.playwright_browsers))
+    return " ".join((base, *browsers))
 
 
 def _build_e2e_steps(
@@ -563,7 +569,7 @@ def _build_e2e_steps(
         e2e_steps.append(
             {
                 "name": "Install Playwright browsers",
-                "run": _playwright_install_cmd(unit),
+                "run": _playwright_install_cmd(unit, unit.playwright_browsers),
             }
         )
     if unit.e2e_cmd and unit.e2e_cmd.strip():
@@ -723,6 +729,9 @@ def _build_runtime_setup_steps(
                     }
                 )
         elif unit.package_manager == "yarn":
+            if unit.needs_corepack:
+                # Before setup-node, whose Yarn cache lookup already runs the pinned version.
+                steps.append({"name": "Enable Corepack", "run": "corepack enable"})
             # setup-node fails the job when caching is on and no lockfile exists.
             node_with = {"cache": "yarn"} if cache_dep_path else {}
             if effective_version:
@@ -1033,6 +1042,25 @@ def _build_test_job_vm(
                 {"name": "Initialize backend database", "run": "uv run bash scripts/prestart.sh", "env": step_env}
             )
 
+    combined_e2e_steps: list[dict[str, Any]] = []
+    if (
+        include_combined_e2e
+        and unit.e2e_test_runner
+        and unit.e2e_cmd
+        and unit.e2e_cmd.strip() != (unit.test_cmd or "").strip()
+    ):
+        combined_e2e_steps = _build_e2e_steps(unit, step_env, context, effective_runs_on)
+
+    if unit.test_cmd and unit.unit_test_browsers is not None:
+        browsers = unit.unit_test_browsers
+        install_name = "Install Playwright browsers"
+        if any(step["name"] == install_name for step in combined_e2e_steps):
+            # One install covers both suites; an empty list means every default browser.
+            both = browsers and unit.playwright_browsers
+            browsers = tuple(dict.fromkeys((*browsers, *unit.playwright_browsers))) if both else ()
+            combined_e2e_steps = [step for step in combined_e2e_steps if step["name"] != install_name]
+        steps.append({"name": install_name, "run": _playwright_install_cmd(unit, browsers)})
+
     # Test step (SEC-02 env redaction + SEC-03 secret isolation)
     if unit.test_cmd:
         step_obj: dict[str, Any] = {
@@ -1044,13 +1072,7 @@ def _build_test_job_vm(
 
         steps.append(step_obj)
 
-    if (
-        include_combined_e2e
-        and unit.e2e_test_runner
-        and unit.e2e_cmd
-        and unit.e2e_cmd.strip() != (unit.test_cmd or "").strip()
-    ):
-        steps.extend(_build_e2e_steps(unit, step_env, context, effective_runs_on))
+    steps.extend(combined_e2e_steps)
 
     if post_steps:
         steps.extend(copy.deepcopy(step) for step in post_steps)
