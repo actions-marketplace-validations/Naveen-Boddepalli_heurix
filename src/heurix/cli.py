@@ -23,6 +23,7 @@ from heurix.core.validator import PreflightValidator
 from heurix.core.yamlstyle import prefer_double_quotes
 from heurix.detectors import K8S_NO_INTENT, analyze_repository
 from heurix.synthesizers import synthesize_all
+from heurix.synthesizers.templating import TemplateError
 from heurix.ui.cliparse import CommandLine, option
 from heurix.ui.console import (
     print_banner,
@@ -103,17 +104,20 @@ def _synthesize_or_exit(
     include_dependabot: bool,
     out: Console | None = None,
 ) -> dict[str, str]:
-    """Run synthesize_all() and exit cleanly with code 1 on SEC-01 template/path ValueError."""
+    """Run synthesize_all() and exit cleanly with code 1 on template errors and SEC-01 path ValueErrors."""
     try:
         return synthesize_all(
             context,
             include_k8s=include_k8s,
             include_dependabot=include_dependabot,
         )
+    except TemplateError as e:
+        (out or console).print(f"[bold red]Template error:[/bold red] {escape(str(e))}")
+        raise Exit(1) from e
     except ValueError as e:
         (out or console).print(
             Panel.fit(
-                f"[bold red]Security Error:[/bold red] {e}",
+                f"[bold red]Security Error:[/bold red] {escape(str(e))}",
                 title="Template / Path Security Error",
                 border_style="red",
             )
@@ -304,6 +308,20 @@ def _run_generate(
     except LockfileError:
         lock = None  # `hx check` reports an unreadable lockfile
 
+    def _warn_unlocked(rel_path: str, content: str) -> None:
+        if not lock or not lock.covers(rel_path):
+            return
+        unlocked = lock.missing(rel_path, workflow_action_refs(merger.yaml.load(content)))
+        if unlocked:
+            console.print(
+                f"[yellow]⚠ {escape(rel_path)} is in {LOCKFILE_PATH}, which has no entry for: "
+                f"{escape(', '.join(unlocked))}[/yellow]"
+            )
+            console.print(
+                f"  [dim]After writing, run '{LOCK_COMMAND}' and commit the lockfile, or the workflow "
+                "fails at job start.[/dim]"
+            )
+
     for rel_path, new_content in synthesized.items():
         target_file = _resolve_or_exit(repo_path, rel_path)
         if target_file.exists():
@@ -363,17 +381,7 @@ def _run_generate(
                     "'permissions:' block.[/dim]"
                 )
 
-            if lock and lock.covers(rel_path):
-                unlocked = lock.missing(rel_path, workflow_action_refs(merger.yaml.load(merged_content)))
-                if unlocked:
-                    console.print(
-                        f"[yellow]⚠ {escape(rel_path)} is in {LOCKFILE_PATH}, which has no entry for: "
-                        f"{escape(', '.join(unlocked))}[/yellow]"
-                    )
-                    console.print(
-                        f"  [dim]After writing, run '{LOCK_COMMAND}' and commit the lockfile, or the workflow "
-                        "fails at job start.[/dim]"
-                    )
+            _warn_unlocked(rel_path, merged_content)
 
             if diff:
                 _render_diff(rel_path, existing_content, merged_content)
@@ -396,6 +404,7 @@ def _run_generate(
 
             files_to_write[rel_path] = merged_content
         else:
+            _warn_unlocked(rel_path, new_content)
             if diff:
                 _render_diff(rel_path, "", new_content)
             files_to_write[rel_path] = new_content
@@ -756,7 +765,7 @@ def init(
 [engine]
 runner = "ubuntu-latest"
 non_destructive = true
-# templates_dir = ".heurix/templates"  # Repo-local Jinja2 override directory (contained inside repo)
+# templates_dir = ".heurix/templates"  # your own Jinja2 templates; needs heurix[templates]
 
 [ci]
 include_dependabot = true

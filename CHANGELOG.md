@@ -6,16 +6,21 @@ All notable changes to Heurix (`hx`) are documented here.
 
 ### Upgrading from 1.0.0
 
+Repositories with their own templates in `.heurix/templates/` or `[engine] templates_dir` need `heurix[templates]` in new installs. The GitHub Action and Docker image include it.
+
 New installs print plain text. To keep styled output, install `heurix[rich]`. Upgrading an existing environment in place usually keeps styling, because pip leaves Rich installed. Commands, flags, exit codes and JSON fields keep their meanings.
 
 Several detection fixes change which jobs a new workflow gets. Run `hx generate --dry-run --diff` to review the effect on an existing repository.
 
 ### Changed
 
-- The default Python installation is now about 2 MB, down from about 8 MB. It uses plain terminal output without Rich, Pygments or Markdown rendering dependencies. Install `heurix[rich]` for styled output or `heurix[interactive]` for styling and arrow-key menus.
+- The default Python installation is now under 2 MB, down from about 8 MB. It uses plain terminal output without Rich, Pygments or Markdown rendering dependencies, and needs Jinja2 only for a repository's own templates. Install `heurix[rich]` for styled output or `heurix[interactive]` for styling and arrow-key menus.
+
+- The Docker image is based on Alpine and downloads about 26 MB, down from about 78 MB. It has `sh` but no longer `bash`.
 
 ### Fixed
 
+- A mistake in a repository's own template now prints a clear error instead of a Python traceback.
 - `hx generate` no longer deletes or rewrites a hand-written job because a step has a name like `Run tests (excluding WPT)` or `Build (release)`. Only the exact step names Heurix writes mark a job as its own.
 - Projects in sample folders such as `testdata/` and `_examples/` no longer get their own CI jobs.
 - Go files outside a module, such as syntax samples in `tests/`, no longer produce a Go job that fails without a `go.mod`. Heurix warns when it skips real source files.
@@ -36,6 +41,10 @@ Several detection fixes change which jobs a new workflow gets. Run `hx generate 
 - Workflow and job defaults such as `shell: bash` no longer cause duplicate CI or false drift reports for standalone Node tests.
 - `hx check` now reports drift when generated CI sets up Node but omits or disables the standalone `node --test` step.
 - Heurix detects standalone JavaScript suites that import `node:test` without a `package.json`. It runs `node --test` without installing or caching dependencies, ignores hidden files and folders as Node does, and preserves existing workflows that already cover the suite on pushes and pull requests (#79).
+- Angular projects that test with Karma now run it once in headless Chrome. Before, `ng test` kept watching for changes until the job timed out.
+- Python packages with a `setup.py` and their extras in `setup.cfg` now install their test extra in CI.
+- Projects that use `@playwright/test` only to launch browsers from another test runner no longer get an E2E job that fails.
+- `hx generate` now also warns about actions missing from `actions.lock` when it creates a workflow the lockfile already lists.
 
 ## 1.0.0 — 2026-12-19
 
